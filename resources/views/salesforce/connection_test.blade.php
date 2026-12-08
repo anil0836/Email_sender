@@ -25,7 +25,7 @@
             <div id="conn-loading" class="text-center py-5">
                 <div class="spinner-border text-primary mb-3" role="status" style="width: 2.5rem; height: 2.5rem;"></div>
                 <h6 class="fw-semibold text-zinc-800 mb-1">Testing Salesforce Connection...</h6>
-                <p class="text-secondary small mb-0">Connecting to Salesforce login endpoint using JSforce with credentials from <code>.env</code></p>
+                <p class="text-secondary small mb-0">Connecting to Salesforce OAuth 2.0 endpoint using JSforce with Client Credentials from <code>.env</code></p>
             </div>
 
             <!-- Success State Box -->
@@ -36,6 +36,10 @@
                     </h4>
 
                     <div class="mb-2">
+                        <strong>Auth Flow:</strong> <span id="res-auth-flow" class="font-monospace text-dark">OAuth 2.0 Client Credentials</span>
+                    </div>
+
+                    <div class="mb-2">
                         <strong>Username:</strong> <span id="res-username" class="font-monospace text-dark"></span>
                     </div>
 
@@ -44,7 +48,7 @@
                     </div>
 
                     <div class="mb-2">
-                        <strong>Salesforce Server:</strong><br>
+                        <strong>Salesforce Server / API Base:</strong><br>
                         <span id="res-server-url" class="font-monospace small text-dark d-block text-break mt-1 bg-white bg-opacity-50 p-2 rounded border border-success-subtle"></span>
                     </div>
 
@@ -57,7 +61,7 @@
                     </div>
 
                     <div class="mb-0">
-                        <strong>Session ID (Access Token):</strong><br>
+                        <strong>Access Token (Masked Bearer):</strong><br>
                         <span id="res-session-id" class="font-monospace small text-dark d-block text-break mt-1 bg-white bg-opacity-50 p-2 rounded border border-success-subtle"></span>
                     </div>
                 </div>
@@ -90,11 +94,11 @@
                 </div>
 
                 <div class="p-3 bg-light rounded-3 border">
-                    <h6 class="fw-semibold text-zinc-800 mb-1">Configuration Checklist:</h6>
+                    <h6 class="fw-semibold text-zinc-800 mb-1">OAuth 2.0 Configuration Checklist:</h6>
                     <ul class="small text-secondary mb-0 ps-3">
-                        <li>Verify <code>SF_USERNAME</code> and <code>SF_PASSWORD</code> in your <code>.env</code> file.</li>
-                        <li>Ensure <code>SF_PASSWORD</code> contains your Salesforce password immediately followed by your Security Token.</li>
-                        <li>Verify <code>SF_LOGIN_URL</code> (use <code>https://login.salesforce.com</code> or your custom My Domain).</li>
+                        <li>Verify <code>SALESFORCE_MY_DOMAIN</code> in your <code>.env</code> file uses your My Domain URL (e.g. <code>https://your-domain.my.salesforce.com</code>).</li>
+                        <li>Verify <code>SALESFORCE_CLIENT_ID</code> (Consumer Key) and <code>SALESFORCE_CLIENT_SECRET</code> (Consumer Secret) in your <code>.env</code> file.</li>
+                        <li>Ensure <strong>Enable Client Credentials Flow</strong> is active on the Salesforce Connected App / External Client App with an assigned Run As user.</li>
                     </ul>
                 </div>
             </div>
@@ -129,7 +133,10 @@
             loading.classList.add('d-none');
 
             if (data.success) {
-                document.getElementById('res-username').innerText = data.username || 'pramod@retrotech.in';
+                document.getElementById('res-auth-flow').innerText = data.authFlow === 'oauth2_client_credentials'
+                    ? 'OAuth 2.0 Client Credentials'
+                    : (data.authFlow || 'OAuth 2.0');
+                document.getElementById('res-username').innerText = data.username || 'N/A';
                 document.getElementById('res-http-code').innerText = data.httpCode || 200;
                 document.getElementById('res-server-url').innerText = data.serverUrl || data.instanceUrl || 'N/A';
                 document.getElementById('res-org-id').innerText = data.organizationId || 'N/A';

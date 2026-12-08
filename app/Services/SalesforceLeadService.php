@@ -9,6 +9,15 @@ use Symfony\Component\Process\Exception\ProcessFailedException;
 
 class SalesforceLeadService
 {
+    public function __construct(protected ?SalesforceConfigService $configService = null)
+    {
+    }
+
+    protected function sfConfig(): SalesforceConfigService
+    {
+        return $this->configService ??= app(SalesforceConfigService::class);
+    }
+
     /**
      * Retrieve paginated Lead records from Salesforce using JSforce Node.js runner.
      *
@@ -32,16 +41,13 @@ class SalesforceLeadService
             ];
         }
 
-        // Fetch Salesforce credentials securely from server-side config/env
-        $loginUrl = (string) (config('services.salesforce.login_url') ?: env('SF_LOGIN_URL', 'https://login.salesforce.com'));
-        $username = (string) (config('services.salesforce.username') ?: env('SF_USERNAME', ''));
-        $password = (string) (config('services.salesforce.password') ?: env('SF_PASSWORD', ''));
+        $sfConfig = $this->sfConfig();
+        $credentials = $sfConfig->getConfig();
 
-        // Basic verification of server-side credentials
-        if (empty(trim($username)) || empty(trim($password))) {
+        if (!$sfConfig->hasValidCredentials($credentials)) {
             return [
                 'success' => false,
-                'error' => 'Salesforce credentials are not configured. Please add SF_USERNAME and SF_PASSWORD in your .env file.',
+                'error' => $sfConfig->missingCredentialsMessage($credentials),
                 'errorCode' => 'CREDENTIALS_MISSING',
                 'total' => 0,
                 'limit' => $limit,
@@ -82,14 +88,8 @@ class SalesforceLeadService
             $command[] = trim($search);
         }
 
-        // Pass credentials strictly via environment variables to the subprocess
-        $env = [
-            'SF_LOGIN_URL' => $loginUrl,
-            'SF_USERNAME' => $username,
-            'SF_PASSWORD' => $password,
-            'PATH' => getenv('PATH'),
-            'NODE_PATH' => base_path('node_modules'),
-        ];
+        // Pass OAuth 2.0 credentials strictly via environment variables to the subprocess
+        $env = $sfConfig->buildProcessEnv($credentials);
 
         $process = new Process($command, base_path(), $env, null, 45.0);
 
@@ -102,7 +102,7 @@ class SalesforceLeadService
             if (!$process->isSuccessful() && empty($output)) {
                 Log::error('Salesforce JSforce process failed', [
                     'exit_code' => $process->getExitCode(),
-                    'error_output' => $this->maskSecrets($errorOutput, $username, $password),
+                    'error_output' => $this->maskSecrets($errorOutput),
                 ]);
 
                 return [
@@ -120,7 +120,7 @@ class SalesforceLeadService
 
             if (json_last_error() !== JSON_ERROR_NONE || !is_array($result)) {
                 Log::error('Invalid JSON returned from Salesforce JSforce script', [
-                    'raw_output' => $this->maskSecrets($output, $username, $password),
+                    'raw_output' => $this->maskSecrets($output),
                     'json_error' => json_last_error_msg(),
                 ]);
 
@@ -145,12 +145,12 @@ class SalesforceLeadService
 
         } catch (\Throwable $e) {
             Log::error('Exception occurred during Salesforce JSforce execution', [
-                'message' => $this->maskSecrets($e->getMessage(), $username, $password),
+                'message' => $this->maskSecrets($e->getMessage()),
             ]);
 
             return [
                 'success' => false,
-                'error' => 'A server-side error occurred while communicating with Salesforce: ' . $this->maskSecrets($e->getMessage(), $username, $password),
+                'error' => 'A server-side error occurred while communicating with Salesforce: ' . $this->maskSecrets($e->getMessage()),
                 'total' => 0,
                 'limit' => $limit,
                 'offset' => $offset,
@@ -160,21 +160,20 @@ class SalesforceLeadService
     }
 
     /**
-     * Test connection to Salesforce using JSforce and return authentication metadata.
+     * Test connection to Salesforce using OAuth 2.0 Client Credentials + JSforce.
      *
      * @return array
      */
     public function testConnection(): array
     {
-        $loginUrl = (string) (config('services.salesforce.login_url') ?: env('SF_LOGIN_URL', 'https://login.salesforce.com'));
-        $username = (string) (config('services.salesforce.username') ?: env('SF_USERNAME', ''));
-        $password = (string) (config('services.salesforce.password') ?: env('SF_PASSWORD', ''));
+        $sfConfig = $this->sfConfig();
+        $credentials = $sfConfig->getConfig();
 
-        if (empty(trim($username)) || empty(trim($password))) {
+        if (!$sfConfig->hasValidCredentials($credentials)) {
             return [
                 'success' => false,
                 'httpCode' => 400,
-                'error' => 'Salesforce credentials are not configured in your .env file.',
+                'error' => $sfConfig->missingCredentialsMessage($credentials),
                 'errorCode' => 'CREDENTIALS_MISSING',
             ];
         }
@@ -189,14 +188,8 @@ class SalesforceLeadService
             ];
         }
 
-        $command = ['node', $scriptPath];
-        $env = [
-            'SF_LOGIN_URL' => $loginUrl,
-            'SF_USERNAME' => $username,
-            'SF_PASSWORD' => $password,
-            'PATH' => getenv('PATH'),
-            'NODE_PATH' => base_path('node_modules'),
-        ];
+        $command = [$this->resolveNodeBinary(), $scriptPath];
+        $env = $sfConfig->buildProcessEnv($credentials);
 
         $process = new Process($command, base_path(), $env, null, 30.0);
 
@@ -218,7 +211,7 @@ class SalesforceLeadService
             return [
                 'success' => false,
                 'httpCode' => 500,
-                'error' => 'Server error: ' . $this->maskSecrets($e->getMessage(), $username, $password),
+                'error' => 'Server error: ' . $this->maskSecrets($e->getMessage()),
             ];
         }
     }
@@ -368,17 +361,7 @@ class SalesforceLeadService
      */
     protected function resolveNodeBinary(): string
     {
-        $candidates = [
-            'C:\\Program Files\\nodejs\\node.exe',
-            'C:\\Program Files (x86)\\nodejs\\node.exe',
-            'C:\\Users\\lalee\\AppData\\Roaming\\nvm\\current\\node.exe',
-        ];
-        foreach ($candidates as $cand) {
-            if (file_exists($cand)) {
-                return $cand;
-            }
-        }
-        return 'node';
+        return $this->sfConfig()->resolveNodeBinary();
     }
 
     /**
@@ -403,11 +386,10 @@ class SalesforceLeadService
             Cache::forget($cacheKey);
         }
 
-        $loginUrl = (string) (config('services.salesforce.login_url') ?: env('SF_LOGIN_URL', env('SALESFORCE_LOGIN_URL', 'https://login.salesforce.com')));
-        $username = (string) (config('services.salesforce.username') ?: env('SF_USERNAME', env('SALESFORCE_USERNAME', '')));
-        $password = (string) (config('services.salesforce.password') ?: env('SF_PASSWORD', env('SALESFORCE_PASSWORD', '')));
+        $sfConfig = $this->sfConfig();
+        $credentials = $sfConfig->getConfig();
 
-        if (empty(trim($username)) || empty(trim($password))) {
+        if (!$sfConfig->hasValidCredentials($credentials)) {
             return $this->getFallbackPicklists('Lead');
         }
 
@@ -418,15 +400,7 @@ class SalesforceLeadService
         }
 
         $nodeBinary = $this->resolveNodeBinary();
-        $env = array_merge($_ENV, $_SERVER, [
-            'SF_LOGIN_URL' => $loginUrl,
-            'SF_USERNAME' => $username,
-            'SF_PASSWORD' => $password,
-            'NODE_PATH' => base_path('node_modules'),
-            'PATH' => (getenv('PATH') ?: '') . ';C:\\Program Files\\nodejs;C:\\Windows\\system32;C:\\Windows',
-            'SystemRoot' => getenv('SystemRoot') ?: 'C:\\Windows',
-            'WINDIR' => getenv('WINDIR') ?: 'C:\\Windows',
-        ]);
+        $env = $sfConfig->buildProcessEnv($credentials);
 
         $process = new Process([$nodeBinary, $scriptPath], base_path(), $env, null, 30.0);
 
@@ -459,8 +433,8 @@ class SalesforceLeadService
             }
 
             Log::warning('salesforce_lead_picklists.js did not return valid result, using fallback', [
-                'raw_output' => $this->maskSecrets(substr($output, 0, 300), $username, $password),
-                'error_output' => $this->maskSecrets(substr($process->getErrorOutput(), 0, 300), $username, $password)
+                'raw_output' => $this->maskSecrets(substr($output, 0, 300)),
+                'error_output' => $this->maskSecrets(substr($process->getErrorOutput(), 0, 300))
             ]);
         } catch (\Throwable $e) {
             Log::error('Exception running salesforce_lead_picklists.js: ' . $e->getMessage());
@@ -491,11 +465,10 @@ class SalesforceLeadService
             Cache::forget($cacheKey);
         }
 
-        $loginUrl = (string) (config('services.salesforce.login_url') ?: env('SF_LOGIN_URL', env('SALESFORCE_LOGIN_URL', 'https://login.salesforce.com')));
-        $username = (string) (config('services.salesforce.username') ?: env('SF_USERNAME', env('SALESFORCE_USERNAME', '')));
-        $password = (string) (config('services.salesforce.password') ?: env('SF_PASSWORD', env('SALESFORCE_PASSWORD', '')));
+        $sfConfig = $this->sfConfig();
+        $credentials = $sfConfig->getConfig();
 
-        if (empty(trim($username)) || empty(trim($password))) {
+        if (!$sfConfig->hasValidCredentials($credentials)) {
             return $this->getFallbackPicklists('Contact');
         }
 
@@ -506,15 +479,7 @@ class SalesforceLeadService
         }
 
         $nodeBinary = $this->resolveNodeBinary();
-        $env = array_merge($_ENV, $_SERVER, [
-            'SF_LOGIN_URL' => $loginUrl,
-            'SF_USERNAME' => $username,
-            'SF_PASSWORD' => $password,
-            'NODE_PATH' => base_path('node_modules'),
-            'PATH' => (getenv('PATH') ?: '') . ';C:\\Program Files\\nodejs;C:\\Windows\\system32;C:\\Windows',
-            'SystemRoot' => getenv('SystemRoot') ?: 'C:\\Windows',
-            'WINDIR' => getenv('WINDIR') ?: 'C:\\Windows',
-        ]);
+        $env = $sfConfig->buildProcessEnv($credentials);
 
         $process = new Process([$nodeBinary, $scriptPath], base_path(), $env, null, 30.0);
 
@@ -547,8 +512,8 @@ class SalesforceLeadService
             }
 
             Log::warning('salesforce_contact_picklists.js did not return valid result, using fallback', [
-                'raw_output' => $this->maskSecrets(substr($output, 0, 300), $username, $password),
-                'error_output' => $this->maskSecrets(substr($process->getErrorOutput(), 0, 300), $username, $password)
+                'raw_output' => $this->maskSecrets(substr($output, 0, 300)),
+                'error_output' => $this->maskSecrets(substr($process->getErrorOutput(), 0, 300))
             ]);
         } catch (\Throwable $e) {
             Log::error('Exception running salesforce_contact_picklists.js: ' . $e->getMessage());
@@ -560,14 +525,8 @@ class SalesforceLeadService
     /**
      * Mask sensitive credentials from strings before logging or displaying
      */
-    protected function maskSecrets(string $text, string $username, string $password): string
+    protected function maskSecrets(string $text, string $extraA = '', string $extraB = ''): string
     {
-        if (!empty($username)) {
-            $text = str_replace($username, '***', $text);
-        }
-        if (!empty($password)) {
-            $text = str_replace($password, '***', $text);
-        }
-        return $text;
+        return $this->sfConfig()->maskSecrets($text, [$extraA, $extraB]);
     }
 }

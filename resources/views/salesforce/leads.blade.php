@@ -433,17 +433,16 @@
         if (data.errorCode === 'CREDENTIALS_MISSING') {
             troubleshootingList.innerHTML = `
                 <li>Open your <code>.env</code> file in the project root.</li>
-                <li>Set <code>SF_USERNAME=your_salesforce_username</code>.</li>
-                <li>Set <code>SF_PASSWORD=your_password_and_token</code> (append your Salesforce Security Token directly to your password).</li>
-                <li>Ensure <code>SF_LOGIN_URL=https://login.salesforce.com</code> (or your custom MyDomain login URL).</li>
+                <li>Set <code>SALESFORCE_MY_DOMAIN=https://your-domain.my.salesforce.com</code>.</li>
+                <li>Set <code>SALESFORCE_CLIENT_ID=your_connected_app_consumer_key</code>.</li>
+                <li>Set <code>SALESFORCE_CLIENT_SECRET=your_connected_app_consumer_secret</code>.</li>
             `;
             troubleshooting.classList.remove('d-none');
-        } else if ((data.error || '').includes('Security Token') || (data.error || '').includes('INVALID_LOGIN')) {
+        } else if ((data.error || '').includes('OAuth 2.0') || (data.error || '').includes('Client Credentials') || (data.error || '').includes('invalid_client')) {
             troubleshootingList.innerHTML = `
-                <li>Verify your Salesforce username and password are correct.</li>
-                <li>If your Salesforce org enforces API login security tokens, append your Security Token directly to <code>SF_PASSWORD</code> (e.g. <code>mypasswordXXXXtoken</code>).</li>
-                <li>Check if your user account is locked or password expired in Salesforce.</li>
-                <li>Verify if IP login restrictions or Login Hours are enabled in your Salesforce Profile.</li>
+                <li>Verify your <code>SALESFORCE_CLIENT_ID</code> and <code>SALESFORCE_CLIENT_SECRET</code> in <code>.env</code>.</li>
+                <li>Ensure <code>SALESFORCE_MY_DOMAIN</code> uses your Salesforce My Domain URL (not <code>login.salesforce.com</code>).</li>
+                <li>Confirm <strong>Enable Client Credentials Flow</strong> is enabled in your Salesforce Connected App / External Client App with a valid Run As user.</li>
             `;
             troubleshooting.classList.remove('d-none');
         } else {

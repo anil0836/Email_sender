@@ -1,52 +1,49 @@
-import jsforce from 'jsforce';
-
-/**
- * Sanitize error message to avoid credential leaks
- */
-function sanitizeErrorMessage(err, loginUrl, username, password) {
-    const rawMsg = err.message || String(err);
-    let friendlyMsg = rawMsg;
-
-    if (rawMsg.includes('INVALID_LOGIN') || rawMsg.includes('authentication failure')) {
-        friendlyMsg = 'Salesforce authentication failed: Invalid username, password, or security token. Ensure SF_PASSWORD contains your password immediately followed by your Salesforce Security Token.';
-    } else if (rawMsg.includes('LOGIN_MUST_USE_SECURITY_TOKEN')) {
-        friendlyMsg = 'Salesforce requires a Security Token: Append your Salesforce security token to SF_PASSWORD in your .env file.';
-    } else if (rawMsg.includes('INVALID_OPERATION_WITH_EXPIRED_PASSWORD') || rawMsg.includes('PASSWORD_EXPIRED')) {
-        friendlyMsg = 'Salesforce password has expired. Please log into Salesforce directly and reset your password.';
-    } else if (rawMsg.includes('ENOTFOUND') || rawMsg.includes('ECONNREFUSED') || rawMsg.includes('ETIMEDOUT') || rawMsg.includes('fetch failed')) {
-        friendlyMsg = `Unable to connect to Salesforce login endpoint (${loginUrl || 'https://login.salesforce.com'}). Please check your network connection and SF_LOGIN_URL.`;
-    }
-
-    if (username) friendlyMsg = friendlyMsg.split(username).join('***');
-    if (password) friendlyMsg = friendlyMsg.split(password).join('***');
-
-    return friendlyMsg;
-}
+import {
+    getMissingCredentialsError,
+    getSalesforceConfig,
+    getSalesforceConnection,
+    maskSensitiveValues,
+    sanitizeSalesforceError,
+} from './salesforce_connection.js';
 
 async function main() {
-    const loginUrl = process.env.SF_LOGIN_URL || 'https://login.salesforce.com';
-    const username = process.env.SF_USERNAME || '';
-    const password = process.env.SF_PASSWORD || '';
+    const config = getSalesforceConfig();
+    const missingError = getMissingCredentialsError(config);
 
-    if (!username.trim() || !password.trim()) {
+    if (missingError) {
         console.log(JSON.stringify({
             success: false,
-            error: 'Salesforce credentials are not configured. Please set SF_USERNAME and SF_PASSWORD in your .env file.',
+            error: missingError,
             errorCode: 'CREDENTIALS_MISSING',
-            httpCode: 400
+            httpCode: 400,
         }));
         process.exit(0);
     }
 
     try {
-        const conn = new jsforce.Connection({
-            loginUrl: loginUrl.trim(),
-            version: '61.0'
-        });
+        const { conn, tokenData, organizationId: parsedOrgId, userId: parsedUserId } = await getSalesforceConnection(config);
 
-        const userInfo = await conn.login(username.trim(), password.trim());
+        let organizationId = parsedOrgId;
+        let userId = parsedUserId;
+        let username = '';
 
-        const serverUrl = `${conn.instanceUrl}/services/Soap/u/61.0/${userInfo.organizationId}`;
+        try {
+            const identity = await conn.identity();
+            username = identity.username || '';
+            organizationId = identity.organization_id || organizationId;
+            userId = identity.user_id || userId;
+        } catch {
+            if (userId) {
+                try {
+                    const userRes = await conn.query(`SELECT Username FROM User WHERE Id = '${userId}' LIMIT 1`);
+                    username = userRes.records?.[0]?.Username || '';
+                } catch {
+                    username = '';
+                }
+            }
+        }
+
+        const serverUrl = `${conn.instanceUrl}/services/data/v${config.apiVersion}`;
         const maskedSessionId = conn.accessToken
             ? `${conn.accessToken.substring(0, 20)}********************`
             : '';
@@ -54,32 +51,36 @@ async function main() {
         console.log(JSON.stringify({
             success: true,
             httpCode: 200,
-            username: username.trim(),
-            organizationId: userInfo.organizationId,
-            userId: userInfo.id,
+            authFlow: 'oauth2_client_credentials',
+            username: username || 'OAuth 2.0 Client Credentials',
+            organizationId,
+            userId,
             instanceUrl: conn.instanceUrl,
-            serverUrl: serverUrl,
-            maskedSessionId: maskedSessionId,
-            apiVersion: '61.0',
-            loginUrl: loginUrl.trim()
+            serverUrl,
+            maskedSessionId,
+            tokenType: tokenData.token_type || 'Bearer',
+            scope: tokenData.scope || '',
+            apiVersion: config.apiVersion,
+            loginUrl: config.myDomain,
+            myDomain: config.myDomain,
         }));
     } catch (err) {
-        const friendlyError = sanitizeErrorMessage(err, loginUrl, username, password);
+        const friendlyError = sanitizeSalesforceError(err, config);
         console.log(JSON.stringify({
             success: false,
-            httpCode: 401,
+            httpCode: err.httpStatus || 401,
             error: friendlyError,
-            errorCode: err.name || 'SALESFORCE_ERROR',
-            rawError: String(err.message || err)
+            errorCode: err.errorCode || err.name || 'SALESFORCE_ERROR',
+            rawError: maskSensitiveValues(err.message || err, config),
         }));
     }
 }
 
-main().catch(err => {
+main().catch((err) => {
     console.log(JSON.stringify({
         success: false,
         httpCode: 500,
         error: 'Unexpected server-side error: ' + (err.message || String(err)),
-        errorCode: 'UNEXPECTED_ERROR'
+        errorCode: 'UNEXPECTED_ERROR',
     }));
 });

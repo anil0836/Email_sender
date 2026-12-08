@@ -1,31 +1,11 @@
 import fs from 'fs';
 import path from 'path';
-import jsforce from 'jsforce';
-
-// Lightweight fallback .env loader when executed directly outside of Laravel
-try {
-    const envPath = path.resolve(process.cwd(), '.env');
-    if (fs.existsSync(envPath) && (!process.env.SF_USERNAME || !process.env.SF_PASSWORD)) {
-        const envContent = fs.readFileSync(envPath, 'utf8');
-        for (const line of envContent.split(/\r?\n/)) {
-            const trimmed = line.trim();
-            if (!trimmed || trimmed.startsWith('#')) continue;
-            const eqIdx = trimmed.indexOf('=');
-            if (eqIdx > 0) {
-                const key = trimmed.slice(0, eqIdx).trim();
-                let val = trimmed.slice(eqIdx + 1).trim();
-                if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-                    val = val.slice(1, -1);
-                }
-                if (!process.env[key]) {
-                    process.env[key] = val;
-                }
-            }
-        }
-    }
-} catch (e) {
-    // Ignore .env parsing errors
-}
+import {
+    getMissingCredentialsError,
+    getSalesforceConfig,
+    getSalesforceConnection,
+    sanitizeSalesforceError,
+} from './salesforce_connection.js';
 
 /**
  * Parse CLI arguments
@@ -68,24 +48,6 @@ function parseArgs() {
         }
     }
     return params;
-}
-
-function sanitizeErrorMessage(err, loginUrl, username, password) {
-    const rawMsg = err.message || String(err);
-    let friendlyMsg = rawMsg;
-
-    if (rawMsg.includes('INVALID_LOGIN') || rawMsg.includes('authentication failure')) {
-        friendlyMsg = 'Salesforce authentication failed: Invalid username, password, or security token.';
-    } else if (rawMsg.includes('LOGIN_MUST_USE_SECURITY_TOKEN')) {
-        friendlyMsg = 'Salesforce requires a Security Token: Append your Salesforce security token to SF_PASSWORD in your .env file.';
-    } else if (rawMsg.includes('ENOTFOUND') || rawMsg.includes('fetch failed')) {
-        friendlyMsg = `Unable to connect to Salesforce login endpoint (${loginUrl}). Please check network connectivity.`;
-    }
-
-    if (username) friendlyMsg = friendlyMsg.split(username).join('***');
-    if (password) friendlyMsg = friendlyMsg.split(password).join('***');
-
-    return friendlyMsg;
 }
 
 const OBJECT_CONFIGS = {
@@ -293,26 +255,21 @@ async function main() {
         process.exit(0);
     }
 
-    const loginUrl = process.env.SF_LOGIN_URL || process.env.SALESFORCE_LOGIN_URL || 'https://login.salesforce.com';
-    const username = process.env.SF_USERNAME || process.env.SALESFORCE_USERNAME || '';
-    const password = process.env.SF_PASSWORD || process.env.SALESFORCE_PASSWORD || '';
+    const sfConfig = getSalesforceConfig();
+    const missingError = getMissingCredentialsError(sfConfig);
 
-    if (!username.trim() || !password.trim()) {
+    if (missingError) {
         console.log(JSON.stringify({
             success: false,
-            error: 'Salesforce credentials missing in environment.',
+            error: missingError,
+            errorCode: 'CREDENTIALS_MISSING',
             records: []
         }));
         process.exit(0);
     }
 
     try {
-        const conn = new jsforce.Connection({
-            loginUrl: loginUrl.trim(),
-            version: '61.0'
-        });
-
-        await conn.login(username.trim(), password.trim());
+        const { conn } = await getSalesforceConnection(sfConfig);
 
         const dateField = createdOnly ? 'CreatedDate' : 'LastModifiedDate';
 
@@ -421,11 +378,12 @@ async function main() {
         if (outputFile) {
             try { fs.unlinkSync(outputFile); } catch (e) {}
         }
-        const friendlyError = sanitizeErrorMessage(err, loginUrl, username, password);
+        const friendlyError = sanitizeSalesforceError(err, sfConfig, config ? config.sfObjectName : object);
         console.log(JSON.stringify({
             success: false,
             object: config ? config.sfObjectName : object,
             error: friendlyError,
+            errorCode: err.errorCode || err.name || 'SALESFORCE_ERROR',
             records: []
         }));
     }

@@ -205,279 +205,188 @@ Route::middleware(['app_auth'])->group(function () {
 
 
 Route::get('/salesforce-test', function () {
+    $sfConfig = app(\App\Services\SalesforceConfigService::class);
+    $credentials = $sfConfig->getConfig();
 
-    // =====================================================
-    // SALESFORCE CONFIGURATION
-    // =====================================================
+    if (!$sfConfig->hasValidCredentials($credentials)) {
+        return response('
+            <!DOCTYPE html>
+            <html>
+            <head><title>Salesforce Connection Failed</title></head>
+            <body style="font-family: Arial, sans-serif; background: #f5f7fa; padding: 40px;">
+                <div style="max-width: 900px; margin: auto; background: white; padding: 30px; border-radius: 10px;">
+                    <h2>Salesforce Connection Test (OAuth 2.0)</h2>
+                    <div style="background: #f8d7da; color: #721c24; padding: 20px; border-radius: 6px;">
+                        <h3>Salesforce Credentials Missing</h3>
+                        <p>' . e($sfConfig->missingCredentialsMessage($credentials)) . '</p>
+                    </div>
+                </div>
+            </body>
+            </html>
+        ', 400);
+    }
 
-    $sfLoginUrl = 'https://login.salesforce.com';
+    $tokenUrl = $credentials['my_domain'] . '/services/oauth2/token';
 
-    $sfUsername = 'pramod@retrotech.in';
+    $renderSuccess = function (array $meta) {
+        return response('
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <title>Salesforce Connection Test</title>
+                <style>
+                    body { font-family: Arial, sans-serif; background: #f5f7fa; padding: 40px; }
+                    .container { max-width: 900px; margin: auto; background: #ffffff; padding: 30px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,.1); }
+                    .success { background: #d4edda; color: #155724; padding: 20px; border-radius: 6px; }
+                </style>
+            </head>
+            <body>
+                <div class="container">
+                    <h2>Salesforce OAuth 2.0 Connection Test</h2>
+                    <div class="success">
+                        <h3>Salesforce Connected Successfully via OAuth 2.0 Client Credentials!</h3>
+                        <p><strong>Auth Flow:</strong> OAuth 2.0 Client Credentials (' . e($meta['tokenType']) . ')</p>
+                        <p><strong>My Domain:</strong> ' . e($meta['myDomain']) . '</p>
+                        <p><strong>Username:</strong> ' . e($meta['username'] ?: 'N/A') . '</p>
+                        <p><strong>Organization ID:</strong> ' . e($meta['organizationId'] ?: 'N/A') . '</p>
+                        <p><strong>User ID:</strong> ' . e($meta['userId'] ?: 'N/A') . '</p>
+                        <p><strong>HTTP Status:</strong> ' . e($meta['httpCode']) . '</p>
+                        <p><strong>Scope:</strong> ' . e($meta['scope'] ?: 'N/A') . '</p>
+                        <p><strong>Salesforce API Base:</strong><br>' . e($meta['serverUrl']) . '</p>
+                        <p><strong>Access Token (Masked):</strong><br>' . e($meta['maskedToken']) . '</p>
+                    </div>
+                </div>
+            </body>
+            </html>
+        ');
+    };
 
-    // Salesforce password + security token
-    $sfPassword = 'Admin@Retrotech#2033HctxqZXWac6krSA8CWPVwACjF';
-
-    $apiVersion = '61.0';
-
-    $soapUrl = $sfLoginUrl . '/services/Soap/u/' . $apiVersion;
-
-
-    // =====================================================
-    // CREATE SOAP REQUEST
-    // =====================================================
-
-    $soapRequest = '<?xml version="1.0" encoding="utf-8" ?>'
-        . '<env:Envelope xmlns:xsd="http://www.w3.org/2001/XMLSchema"'
-        . ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
-        . ' xmlns:env="http://schemas.xmlsoap.org/soap/envelope/">'
-        . '<env:Body>'
-        . '<n1:login xmlns:n1="urn:partner.soap.sforce.com">'
-        . '<n1:username>'
-        . htmlspecialchars($sfUsername, ENT_XML1)
-        . '</n1:username>'
-        . '<n1:password>'
-        . htmlspecialchars($sfPassword, ENT_XML1)
-        . '</n1:password>'
-        . '</n1:login>'
-        . '</env:Body>'
-        . '</env:Envelope>';
-
+    $renderFailure = function (int $httpCode, string $body) use ($sfConfig) {
+        $safeBody = $sfConfig->maskSecrets($body);
+        return response('
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <title>Salesforce Connection Failed</title>
+                <style>
+                    body { font-family: Arial, sans-serif; background: #f5f7fa; padding: 40px; }
+                    .container { max-width: 900px; margin: auto; background: white; padding: 30px; border-radius: 10px; }
+                    .error { background: #f8d7da; color: #721c24; padding: 20px; border-radius: 6px; }
+                    pre { background: #222; color: #eee; padding: 20px; overflow: auto; border-radius: 6px; }
+                </style>
+            </head>
+            <body>
+                <div class="container">
+                    <h2>Salesforce OAuth 2.0 Connection Test</h2>
+                    <div class="error">
+                        <h3>Salesforce Connection Failed</h3>
+                        <p><strong>HTTP Status:</strong> ' . e($httpCode) . '</p>
+                    </div>
+                    <h3>Salesforce Response</h3>
+                    <pre>' . e($safeBody) . '</pre>
+                </div>
+            </body>
+            </html>
+        ', $httpCode >= 400 ? $httpCode : 401);
+    };
 
     try {
-
-        // =====================================================
-        // SEND REQUEST TO SALESFORCE
-        // =====================================================
-
-        $response = Http::withHeaders([
-            'Content-Type' => 'text/xml; charset=UTF-8',
-            'SOAPAction'   => 'login',
-        ])
-        ->timeout(30)
-        ->withBody($soapRequest, 'text/xml')
-        ->post($soapUrl);
-
+        $response = \Illuminate\Support\Facades\Http::asForm()
+            ->acceptJson()
+            ->timeout(30)
+            ->post($tokenUrl, [
+                'grant_type' => 'client_credentials',
+                'client_id' => $credentials['client_id'],
+                'client_secret' => $credentials['client_secret'],
+            ]);
 
         $httpCode = $response->status();
+        $data = $response->json();
 
-        $responseBody = $response->body();
+        if ($response->successful() && is_array($data) && !empty($data['access_token'])) {
+            $accessToken = (string) $data['access_token'];
+            $instanceUrl = rtrim((string) ($data['instance_url'] ?? $credentials['my_domain']), '/');
+            $serverUrl = $instanceUrl . '/services/data/v' . $credentials['api_version'];
+            $tokenType = (string) ($data['token_type'] ?? 'Bearer');
+            $scope = (string) ($data['scope'] ?? '');
 
+            $organizationId = '';
+            $userId = '';
+            $username = '';
 
-        // =====================================================
-        // CHECK SALESFORCE CONNECTION
-        // =====================================================
+            if (!empty($data['id'])) {
+                $pathSegments = array_values(array_filter(explode('/', (string) parse_url((string) $data['id'], PHP_URL_PATH))));
+                if (count($pathSegments) >= 2) {
+                    $organizationId = $pathSegments[count($pathSegments) - 2];
+                    $userId = $pathSegments[count($pathSegments) - 1];
+                }
 
-        if (
-            $response->successful() &&
-            strpos($responseBody, '<sessionId>') !== false
-        ) {
+                try {
+                    $idRes = \Illuminate\Support\Facades\Http::withToken($accessToken)
+                        ->acceptJson()
+                        ->timeout(15)
+                        ->get((string) $data['id']);
+                    if ($idRes->successful()) {
+                        $idData = $idRes->json();
+                        $username = (string) ($idData['username'] ?? '');
+                        $organizationId = (string) ($idData['organization_id'] ?? $organizationId);
+                        $userId = (string) ($idData['user_id'] ?? $userId);
+                    }
+                } catch (\Throwable $ignore) {
+                    // Identity call is optional when api scope only is granted
+                }
+            }
 
-            // Get Session ID
-            preg_match(
-                '/<sessionId>(.*?)<\/sessionId>/',
-                $responseBody,
-                $sessionMatch
-            );
-
-            // Get Salesforce Server URL
-            preg_match(
-                '/<serverUrl>(.*?)<\/serverUrl>/',
-                $responseBody,
-                $serverMatch
-            );
-
-            $sessionId = $sessionMatch[1] ?? '';
-
-            $serverUrl = $serverMatch[1] ?? '';
-
-
-            // Hide most of session ID
-            $maskedSessionId = substr($sessionId, 0, 20)
-                . '********************';
-
-
-            // =====================================================
-            // SUCCESS PAGE
-            // =====================================================
-
-            return response('
-                <!DOCTYPE html>
-
-                <html>
-
-                <head>
-
-                    <title>Salesforce Connection Test</title>
-
-                    <style>
-
-                        body {
-                            font-family: Arial, sans-serif;
-                            background: #f5f7fa;
-                            padding: 40px;
-                        }
-
-                        .container {
-                            max-width: 900px;
-                            margin: auto;
-                            background: #ffffff;
-                            padding: 30px;
-                            border-radius: 10px;
-                            box-shadow: 0 4px 15px rgba(0,0,0,.1);
-                        }
-
-                        .success {
-                            background: #d4edda;
-                            color: #155724;
-                            padding: 20px;
-                            border-radius: 6px;
-                        }
-
-                    </style>
-
-                </head>
-
-                <body>
-
-                    <div class="container">
-
-                        <h2>Salesforce Connection Test</h2>
-
-                        <div class="success">
-
-                            <h3>
-                                ✅ Salesforce Connected Successfully!
-                            </h3>
-
-                            <p>
-                                <strong>Username:</strong>
-                                ' . e($sfUsername) . '
-                            </p>
-
-                            <p>
-                                <strong>HTTP Status:</strong>
-                                ' . e($httpCode) . '
-                            </p>
-
-                            <p>
-                                <strong>Salesforce Server:</strong>
-                                <br>
-                                ' . e($serverUrl) . '
-                            </p>
-
-                            <p>
-                                <strong>Session ID:</strong>
-                                <br>
-                                ' . e($maskedSessionId) . '
-                            </p>
-
-                        </div>
-
-                    </div>
-
-                </body>
-
-                </html>
-            ');
-
+            return $renderSuccess([
+                'tokenType' => $tokenType,
+                'myDomain' => $credentials['my_domain'],
+                'username' => $username,
+                'organizationId' => $organizationId,
+                'userId' => $userId,
+                'httpCode' => $httpCode,
+                'scope' => $scope,
+                'serverUrl' => $serverUrl,
+                'maskedToken' => substr($accessToken, 0, 20) . '********************',
+            ]);
         }
 
+        return $renderFailure($httpCode, (string) $response->body());
+    } catch (\Illuminate\Http\Client\ConnectionException $e) {
+        // Fallback to Node.js/JSforce OAuth 2.0 runner when local PHP curl-ca-bundle is outdated (cURL error 60)
+        if (str_contains($e->getMessage(), 'cURL error 60')) {
+            $fallback = app(\App\Services\SalesforceLeadService::class)->testConnection();
+            if (!empty($fallback['success'])) {
+                return $renderSuccess([
+                    'tokenType' => (string) ($fallback['tokenType'] ?? 'Bearer'),
+                    'myDomain' => (string) ($fallback['myDomain'] ?? $credentials['my_domain']),
+                    'username' => (string) ($fallback['username'] ?? ''),
+                    'organizationId' => (string) ($fallback['organizationId'] ?? ''),
+                    'userId' => (string) ($fallback['userId'] ?? ''),
+                    'httpCode' => (int) ($fallback['httpCode'] ?? 200),
+                    'scope' => (string) ($fallback['scope'] ?? ''),
+                    'serverUrl' => (string) ($fallback['serverUrl'] ?? ''),
+                    'maskedToken' => (string) ($fallback['maskedSessionId'] ?? ''),
+                ]);
+            }
 
-        // =====================================================
-        // SALESFORCE LOGIN FAILED
-        // =====================================================
-
-        return response('
-
-            <!DOCTYPE html>
-
-            <html>
-
-            <head>
-
-                <title>Salesforce Connection Failed</title>
-
-                <style>
-
-                    body {
-                        font-family: Arial, sans-serif;
-                        background: #f5f7fa;
-                        padding: 40px;
-                    }
-
-                    .container {
-                        max-width: 900px;
-                        margin: auto;
-                        background: white;
-                        padding: 30px;
-                        border-radius: 10px;
-                    }
-
-                    .error {
-                        background: #f8d7da;
-                        color: #721c24;
-                        padding: 20px;
-                        border-radius: 6px;
-                    }
-
-                    pre {
-                        background: #222;
-                        color: #eee;
-                        padding: 20px;
-                        overflow: auto;
-                        border-radius: 6px;
-                    }
-
-                </style>
-
-            </head>
-
-            <body>
-
-                <div class="container">
-
-                    <h2>Salesforce Connection Test</h2>
-
-                    <div class="error">
-
-                        <h3>
-                            ❌ Salesforce Connection Failed
-                        </h3>
-
-                        <p>
-                            <strong>HTTP Status:</strong>
-                            ' . e($httpCode) . '
-                        </p>
-
-                    </div>
-
-                    <h3>Salesforce Response</h3>
-
-                    <pre>'
-                        . e($responseBody)
-                    . '</pre>
-
-                </div>
-
-            </body>
-
-            </html>
-
-        ');
-
-    } catch (\Exception $e) {
+            return $renderFailure(
+                (int) ($fallback['httpCode'] ?? 401),
+                (string) ($fallback['error'] ?? $e->getMessage())
+            );
+        }
 
         return response('
             <h2>Salesforce Connection Error</h2>
-
-            <p style="
-                background:#f8d7da;
-                color:#721c24;
-                padding:20px;
-            ">
-                ' . e($e->getMessage()) . '
-            </p>
+            <p style="background:#f8d7da; color:#721c24; padding:20px;">'
+                . e($sfConfig->maskSecrets($e->getMessage()))
+            . '</p>
+        ', 500);
+    } catch (\Throwable $e) {
+        return response('
+            <h2>Salesforce Connection Error</h2>
+            <p style="background:#f8d7da; color:#721c24; padding:20px;">'
+                . e($sfConfig->maskSecrets($e->getMessage()))
+            . '</p>
         ', 500);
     }
-
 });

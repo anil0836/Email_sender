@@ -1,31 +1,30 @@
-import 'dotenv/config';
-import jsforce from 'jsforce';
 import mysql from 'mysql2/promise';
+import {
+    getMissingCredentialsError,
+    getSalesforceConfig,
+    getSalesforceConnection,
+    sanitizeSalesforceError,
+} from './scripts/salesforce_connection.js';
 
 async function refreshSalesforceToken() {
-    const loginUrl = process.env.SALESFORCE_LOGIN_URL || process.env.SF_LOGIN_URL || 'https://login.salesforce.com';
-    const username = process.env.SALESFORCE_USERNAME || process.env.SF_USERNAME;
-    const password = process.env.SALESFORCE_PASSWORD || process.env.SF_PASSWORD;
+    const config = getSalesforceConfig();
+    const missingError = getMissingCredentialsError(config);
 
-    if (!username || !password) {
-        console.error('Error: Salesforce credentials not found in environment (SF_USERNAME, SF_PASSWORD).');
+    if (missingError) {
+        console.error('Error:', missingError);
         process.exit(1);
     }
 
-    // 1. Connect to Salesforce using JSforce
-    const conn = new jsforce.Connection({
-        loginUrl: loginUrl.trim(),
-        version: '61.0'
-    });
-
+    let conn;
     try {
-        await conn.login(username.trim(), password.trim());
+        const result = await getSalesforceConnection(config);
+        conn = result.conn;
     } catch (err) {
-        console.error('Salesforce login failed:', err.message || err);
+        console.error('Salesforce OAuth 2.0 login failed:', sanitizeSalesforceError(err, config));
         process.exit(1);
     }
 
-    // 2. Connect to MySQL Database & Store Token
+    // Store OAuth 2.0 Bearer Token in MySQL Database
     const dbConfig = {
         host: process.env.DB_HOST || '127.0.0.1',
         port: parseInt(process.env.DB_PORT || '3306', 10),
@@ -37,7 +36,6 @@ async function refreshSalesforceToken() {
     try {
         const db = await mysql.createConnection(dbConfig);
 
-        // Ensure table exists
         await db.execute(`
             CREATE TABLE IF NOT EXISTS salesforce_tokens (
                 id INT PRIMARY KEY,
@@ -49,7 +47,6 @@ async function refreshSalesforceToken() {
             )
         `);
 
-        // Insert or update token record
         await db.execute(
             `INSERT INTO salesforce_tokens (id, access_token, instance_url, expires_at)
              VALUES (1, ?, ?, DATE_ADD(NOW(), INTERVAL 2 HOUR))

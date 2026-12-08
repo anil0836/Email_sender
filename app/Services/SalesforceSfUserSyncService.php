@@ -11,6 +11,15 @@ use Symfony\Component\Process\Process;
 
 class SalesforceSfUserSyncService
 {
+    public function __construct(protected ?SalesforceConfigService $configService = null)
+    {
+    }
+
+    protected function sfConfig(): SalesforceConfigService
+    {
+        return $this->configService ??= app(SalesforceConfigService::class);
+    }
+
     /**
      * Synchronize Salesforce Custom Users (SF_User__c) into local database.
      *
@@ -44,12 +53,11 @@ class SalesforceSfUserSyncService
             'records_failed' => 0,
         ]);
 
-        $loginUrl = (string) (config('services.salesforce.login_url') ?: env('SF_LOGIN_URL', env('SALESFORCE_LOGIN_URL', 'https://login.salesforce.com')));
-        $username = (string) (config('services.salesforce.username') ?: env('SF_USERNAME', env('SALESFORCE_USERNAME', '')));
-        $password = (string) (config('services.salesforce.password') ?: env('SF_PASSWORD', env('SALESFORCE_PASSWORD', '')));
+        $sfConfig = $this->sfConfig();
+        $credentials = $sfConfig->getConfig();
 
-        if (empty(trim($username)) || empty(trim($password))) {
-            $errorMsg = 'Salesforce credentials missing in configuration (.env).';
+        if (!$sfConfig->hasValidCredentials($credentials)) {
+            $errorMsg = $sfConfig->missingCredentialsMessage($credentials);
             $syncLog->update([
                 'status' => 'failed',
                 'completed_at' => Carbon::now(),
@@ -100,7 +108,7 @@ class SalesforceSfUserSyncService
         }
 
         // 3. Build Command Arguments
-        $command = ['node', $scriptPath, '--object', 'SF_User__c'];
+        $command = [$sfConfig->resolveNodeBinary(), $scriptPath, '--object', 'SF_User__c'];
         if ($todayOnly) {
             $command[] = '--today';
         } elseif ($since) {
@@ -119,13 +127,7 @@ class SalesforceSfUserSyncService
             $command[] = strtoupper($order);
         }
 
-        $env = [
-            'SF_LOGIN_URL' => $loginUrl,
-            'SF_USERNAME' => $username,
-            'SF_PASSWORD' => $password,
-            'PATH' => getenv('PATH'),
-            'NODE_PATH' => base_path('node_modules'),
-        ];
+        $env = $sfConfig->buildProcessEnv($credentials);
 
         Log::info('Starting Salesforce SF_User__c Sync', [
             'type' => $forceFullSync ? 'full' : $syncType,
@@ -142,7 +144,7 @@ class SalesforceSfUserSyncService
             $errorOutput = trim($process->getErrorOutput());
 
             if (!$process->isSuccessful() && empty($output)) {
-                $errorMsg = 'Salesforce JSforce process failed: ' . $this->maskSecrets($errorOutput, $username, $password);
+                $errorMsg = 'Salesforce JSforce process failed: ' . $this->maskSecrets($errorOutput);
                 $syncLog->update([
                     'status' => 'failed',
                     'completed_at' => Carbon::now(),
@@ -308,7 +310,7 @@ class SalesforceSfUserSyncService
             ];
 
         } catch (\Throwable $e) {
-            $errorMsg = 'Exception during SF_User__c sync: ' . $this->maskSecrets($e->getMessage(), $username, $password);
+            $errorMsg = 'Exception during SF_User__c sync: ' . $this->maskSecrets($e->getMessage());
             $syncLog->update([
                 'status' => 'failed',
                 'completed_at' => Carbon::now(),
@@ -328,14 +330,8 @@ class SalesforceSfUserSyncService
         }
     }
 
-    protected function maskSecrets(string $text, string $username, string $password): string
+    protected function maskSecrets(string $text, string $extraA = '', string $extraB = ''): string
     {
-        if (!empty($username)) {
-            $text = str_replace($username, '***', $text);
-        }
-        if (!empty($password)) {
-            $text = str_replace($password, '***', $text);
-        }
-        return $text;
+        return $this->sfConfig()->maskSecrets($text, [$extraA, $extraB]);
     }
 }

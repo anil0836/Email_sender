@@ -1,5 +1,9 @@
-import 'dotenv/config';
-import jsforce from 'jsforce';
+import {
+    getMissingCredentialsError,
+    getSalesforceConfig,
+    getSalesforceConnection,
+    sanitizeSalesforceError,
+} from './salesforce_connection.js';
 
 /**
  * Parse CLI arguments
@@ -33,49 +37,25 @@ function parseArgs() {
     return params;
 }
 
-function sanitizeErrorMessage(err, loginUrl, username, password) {
-    const rawMsg = err.message || String(err);
-    let friendlyMsg = rawMsg;
-
-    if (rawMsg.includes('INVALID_LOGIN') || rawMsg.includes('authentication failure')) {
-        friendlyMsg = 'Salesforce authentication failed: Invalid username, password, or security token.';
-    } else if (rawMsg.includes('LOGIN_MUST_USE_SECURITY_TOKEN')) {
-        friendlyMsg = 'Salesforce requires a Security Token: Append your Salesforce security token to SF_PASSWORD in your .env file.';
-    } else if (rawMsg.includes('ENOTFOUND') || rawMsg.includes('fetch failed')) {
-        friendlyMsg = `Unable to connect to Salesforce login endpoint (${loginUrl}). Please check network connectivity.`;
-    }
-
-    if (username) friendlyMsg = friendlyMsg.split(username).join('***');
-    if (password) friendlyMsg = friendlyMsg.split(password).join('***');
-
-    return friendlyMsg;
-}
-
 async function main() {
     const { since, limit, full, today, order } = parseArgs();
 
-    const loginUrl = process.env.SF_LOGIN_URL || process.env.SALESFORCE_LOGIN_URL || 'https://login.salesforce.com';
-    const username = process.env.SF_USERNAME || process.env.SALESFORCE_USERNAME || '';
-    const password = process.env.SF_PASSWORD || process.env.SALESFORCE_PASSWORD || '';
+    const config = getSalesforceConfig();
+    const missingError = getMissingCredentialsError(config);
 
-    if (!username.trim() || !password.trim()) {
+    if (missingError) {
         console.log(JSON.stringify({
             success: false,
-            error: 'Salesforce credentials missing in environment.',
-            records: []
+            error: missingError,
+            errorCode: 'CREDENTIALS_MISSING',
+            records: [],
         }));
         process.exit(0);
     }
 
     try {
-        const conn = new jsforce.Connection({
-            loginUrl: loginUrl.trim(),
-            version: '61.0'
-        });
+        const { conn } = await getSalesforceConnection(config);
 
-        await conn.login(username.trim(), password.trim());
-
-        // Build SOQL Query
         const fields = [
             'Id',
             'FirstName',
@@ -101,14 +81,13 @@ async function main() {
             'Custom_Owner__c',
             'IsConverted',
             'CreatedDate',
-            'LastModifiedDate'
+            'LastModifiedDate',
         ];
 
-        let whereConditions = ['IsConverted = false'];
+        const whereConditions = ['IsConverted = false'];
         if (today) {
             whereConditions.push('LastModifiedDate >= TODAY');
         } else if (!full && since) {
-            // ISO 8601 string for SOQL (e.g. 2026-09-16T12:00:00Z)
             const cleanSince = since.includes('T') ? since : `${since}T00:00:00Z`;
             whereConditions.push(`LastModifiedDate > ${cleanSince}`);
         }
@@ -126,7 +105,7 @@ async function main() {
         let maxLastModified = null;
 
         await new Promise((resolve, reject) => {
-            const query = conn.query(soql)
+            conn.query(soql)
                 .on('record', (r) => {
                     const mapped = {
                         salesforce_id: r.Id || '',
@@ -175,22 +154,23 @@ async function main() {
             success: true,
             totalFetched: records.length,
             lastModifiedCheckpoint: maxLastModified,
-            records: records
+            records,
         }));
     } catch (err) {
-        const friendlyError = sanitizeErrorMessage(err, loginUrl, username, password);
+        const friendlyError = sanitizeSalesforceError(err, config, 'Lead');
         console.log(JSON.stringify({
             success: false,
             error: friendlyError,
-            records: []
+            errorCode: err.errorCode || err.name || 'SALESFORCE_ERROR',
+            records: [],
         }));
     }
 }
 
-main().catch(err => {
+main().catch((err) => {
     console.log(JSON.stringify({
         success: false,
         error: 'Execution error: ' + (err.message || String(err)),
-        records: []
+        records: [],
     }));
 });

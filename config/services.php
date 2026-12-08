@@ -36,9 +36,12 @@ return [
     ],
 
     'salesforce' => [
-        'login_url' => env('SF_LOGIN_URL', env('SALESFORCE_LOGIN_URL', 'https://login.salesforce.com')),
-        'username' => env('SF_USERNAME', env('SALESFORCE_USERNAME')),
-        'password' => env('SF_PASSWORD', env('SALESFORCE_PASSWORD')),
+        'my_domain' => env('SF_MY_DOMAIN', env('SALESFORCE_MY_DOMAIN', env('SF_LOGIN_URL', env('SALESFORCE_LOGIN_URL', '')))),
+        'login_url' => env('SF_MY_DOMAIN', env('SALESFORCE_MY_DOMAIN', env('SF_LOGIN_URL', env('SALESFORCE_LOGIN_URL', '')))),
+        'client_id' => env('SF_CLIENT_ID', env('SALESFORCE_CLIENT_ID')),
+        'client_secret' => env('SF_CLIENT_SECRET', env('SALESFORCE_CLIENT_SECRET')),
+        'api_version' => env('SF_API_VERSION', env('SALESFORCE_API_VERSION', '61.0')),
+        'node_binary' => env('NODE_BINARY'),
     ],
 
 ];

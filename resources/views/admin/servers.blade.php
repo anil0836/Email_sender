@@ -88,19 +88,16 @@
                             <input type="password" class="form-control" id="crm-client-secret" placeholder="••••••••••••••••" required>
                         </div>
                         <div class="col-md-4">
-                            <label class="form-label mb-1">Salesforce Login URL</label>
-                            <select class="form-select" id="crm-login-url">
-                                <option value="https://login.salesforce.com">Production (login.salesforce.com)</option>
-                                <option value="https://test.salesforce.com">Sandbox (test.salesforce.com)</option>
-                            </select>
+                            <label class="form-label mb-1">Salesforce My Domain URL</label>
+                            <input type="url" class="form-control" id="crm-login-url" placeholder="https://your-domain.my.salesforce.com" required>
                         </div>
                         <div class="col-md-4">
-                            <label class="form-label mb-1">API Username</label>
-                            <input type="email" class="form-control" id="crm-username" placeholder="api-user@b2bbulkmail.com" required>
+                            <label class="form-label mb-1">API Username (Optional / Legacy)</label>
+                            <input type="email" class="form-control" id="crm-username" placeholder="api-user@b2bbulkmail.com">
                         </div>
                         <div class="col-md-4">
-                            <label class="form-label mb-1">API Password + Token</label>
-                            <input type="password" class="form-control" id="crm-token" placeholder="••••••••••••••••" required>
+                            <label class="form-label mb-1">API Password + Token (Optional / Legacy)</label>
+                            <input type="password" class="form-control" id="crm-token" placeholder="••••••••••••••••">
                         </div>
                         <div class="col-12 pt-2">
                             <div class="form-check form-switch">
